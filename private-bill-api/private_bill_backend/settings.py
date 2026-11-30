@@ -11,10 +11,12 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 import os
+import sys
 import urllib.parse
 from pathlib import Path
 
 from dotenv import load_dotenv
+from django.core.exceptions import ImproperlyConfigured
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -24,19 +26,29 @@ load_dotenv(BASE_DIR / '.env')
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-# On Vercel, set DJANGO_SECRET_KEY in the project's environment variables.
-SECRET_KEY = os.environ.get(
-    'DJANGO_SECRET_KEY',
-    'django-insecure-97&#57qwb1=_$$+&v)i96+20j3qen4=@&7n@uxn-!n8411#^%%'
-)
+DEBUG = os.environ.get('DJANGO_DEBUG', 'False').lower() in ('1', 'true', 'yes')
+SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY')
+if not SECRET_KEY:
+    if not DEBUG and 'test' not in sys.argv:
+        raise ImproperlyConfigured('DJANGO_SECRET_KEY must be configured when DEBUG is disabled.')
+    SECRET_KEY = 'local-and-test-only-do-not-use-in-production'
 
-# SECURITY WARNING: don't run with debug turned on in production!
-# On Vercel, set DJANGO_DEBUG=false in the production environment.
-DEBUG = os.environ.get('DJANGO_DEBUG', 'True').lower() in ('1', 'true', 'yes')
+configured_hosts = os.environ.get('DJANGO_ALLOWED_HOSTS', '')
+if configured_hosts.strip():
+    ALLOWED_HOSTS = [host.strip() for host in configured_hosts.split(',') if host.strip()]
+elif DEBUG:
+    ALLOWED_HOSTS = ['localhost', '127.0.0.1', 'testserver']
+else:
+    raise ImproperlyConfigured('DJANGO_ALLOWED_HOSTS must contain the deployed API hostnames.')
 
-# On Vercel, set DJANGO_ALLOWED_HOSTS (comma-separated) to restrict hosts.
-ALLOWED_HOSTS = os.environ.get('DJANGO_ALLOWED_HOSTS', '*').split(',')
+def parse_origin_list(variable):
+    return [origin.strip().rstrip('/') for origin in os.environ.get(variable, '').split(',') if origin.strip()]
+
+
+CORS_ALLOWED_ORIGINS = parse_origin_list('DJANGO_CORS_ALLOWED_ORIGINS')
+CORS_ALLOW_ALL_ORIGINS = False
+CORS_ALLOW_CREDENTIALS = False
+CSRF_TRUSTED_ORIGINS = parse_origin_list('DJANGO_CSRF_TRUSTED_ORIGINS')
 
 
 # Application definition
@@ -153,8 +165,8 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 
-# Vercel runs `collectstatic` during the build when STATIC_ROOT is set and
-# serves the collected files from its CDN at STATIC_URL.
+# The Vercel build collects static files. Serving them at STATIC_URL must be
+# verified against the deployed project configuration.
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 
@@ -167,12 +179,29 @@ MAILERS = {
 }
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
-CORS_ALLOW_ALL_ORIGINS = True
 APPEND_SLASH = False
 
 REST_FRAMEWORK = {
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+    'DEFAULT_THROTTLE_CLASSES': [
+        'rest_framework.throttling.AnonRateThrottle',
+    ],
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': os.environ.get('API_ANON_RATE_LIMIT', '120/hour'),
+        'quote': os.environ.get('API_QUOTE_RATE_LIMIT', '30/minute'),
+        'order_create': os.environ.get('API_ORDER_CREATE_RATE_LIMIT', '5/hour'),
+    },
 }
+
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+SECURE_SSL_REDIRECT = not DEBUG
+SESSION_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SECURE = not DEBUG
+SECURE_HSTS_SECONDS = 0 if DEBUG else 31_536_000
+SECURE_HSTS_INCLUDE_SUBDOMAINS = not DEBUG
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = 'strict-origin-when-cross-origin'
+X_FRAME_OPTIONS = 'DENY'
 
 SPECTACULAR_SETTINGS = {
     'TITLE': 'ZOERDPay API',

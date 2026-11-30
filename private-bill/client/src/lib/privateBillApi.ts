@@ -1,14 +1,8 @@
 /**
  * ZOERDPay API client.
  *
- * Modes:
- *  1. Production mode (VITE_PRIVATE_BILL_API_BASE_URL is set): Orders are
- *     created and tracked by the backend, which talks to ZPay server-side.
- *  2. Legacy backend mode (VITE_PRIVATE_BILL_API_BASE_URL is set to a
- *     non-localhost URL): Calls the supplied private-bill backend endpoints.
- *  3. Demo mode (nothing configured): Local-storage orders with mock data.
- *
- * Production mode requires the private-bill backend URL.
+ * Production requires the Private Bill API. Local demo orders are available
+ * only while running the Vite development server.
  */
 
 export type Currency = "NGN" | "GHS";
@@ -28,6 +22,7 @@ export type Quote = {
   fee: number;
   expiresAt: string;
   source: "live" | "backend";
+  quoteToken?: string;
 };
 
 export type OrderStatus =
@@ -87,55 +82,255 @@ export const BACKEND_ENDPOINTS = {
 
 export const PLACEHOLDER_PAYMENT_ADDRESS = "ZEC_ADDRESS_PENDING_BACKEND_ENDPOINT";
 const LIVE_PRICE_URL = "/api/private-bill/rates";
-const STORAGE_KEY = "private-bill-demo-orders";
+const DEMO_ORDERS: Order[] = [];
+const orderAccessTokens = new Map<string, string>();
+const ORDER_TOKEN_PREFIX = "private-bill-order-token:";
+const REQUEST_TIMEOUT_MS = 15_000;
 
 // ---------------------------------------------------------------------------
 // Mode detection
 // ---------------------------------------------------------------------------
 
-const backendBaseUrl = () => {
-  const configured = (import.meta.env.VITE_PRIVATE_BILL_API_BASE_URL as string | undefined)?.trim();
+export function resolvePrivateBillApiBaseUrl(
+  rawUrl?: string,
+  production = import.meta.env.PROD,
+): string {
+  const configured = (rawUrl ?? import.meta.env.VITE_PRIVATE_BILL_API_BASE_URL ?? "").trim();
   if (!configured) return "";
-  if (/^https?:\/\//i.test(configured)) return configured.replace(/\/$/, "");
-  return `${configured.startsWith("localhost") ? "http" : "https"}://${configured}`.replace(/\/$/, "");
-};
+
+  const candidate = /^https?:\/\//i.test(configured)
+    ? configured
+    : `${configured.startsWith("localhost") ? "http" : "https"}://${configured}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error("The Private Bill API URL is invalid.");
+  }
+
+  if (
+    (parsed.protocol !== "https:" &&
+      !(import.meta.env.DEV && !production && parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname))) ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new Error("The Private Bill API must use HTTPS and a valid base URL.");
+  }
+
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+}
+
+const backendBaseUrl = () => resolvePrivateBillApiBaseUrl();
 
 /** True when a legacy custom backend is configured (non-ZPay path). */
-export const isBackendConfigured = () => Boolean(backendBaseUrl());
+export const isBackendConfigured = () =>
+  Boolean((import.meta.env.VITE_PRIVATE_BILL_API_BASE_URL as string | undefined)?.trim());
 
-/** True when the backend is configured for the ZPay-backed production flow. */
-export const isZPayMode = () => Boolean(backendBaseUrl());
+/** Local persistence and simulated statuses must never run in a production build. */
+export const isDemoMode = () => import.meta.env.DEV && !isBackendConfigured();
 
 // ---------------------------------------------------------------------------
 // Local demo-mode storage
 // ---------------------------------------------------------------------------
 
 function localOrders(): Order[] {
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]") as Order[];
-  } catch {
-    return [];
-  }
+  return DEMO_ORDERS;
 }
 
 function saveLocalOrders(orders: Order[]) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(orders.slice(0, 20)));
+  DEMO_ORDERS.splice(0, DEMO_ORDERS.length, ...orders.slice(0, 20));
 }
 
 // ---------------------------------------------------------------------------
 // Generic HTTP helper (legacy backend path)
 // ---------------------------------------------------------------------------
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`${backendBaseUrl()}${path}`, {
-    ...options,
-    headers: { "Content-Type": "application/json", ...(options?.headers ?? {}) },
-  });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => ({}));
-    throw new Error(payload.error ?? `Backend request failed (${response.status})`);
+async function request(path: string, options?: RequestInit): Promise<unknown> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${backendBaseUrl()}${path}`, {
+      ...options,
+      signal: controller.signal,
+      headers: { Accept: "application/json", "Content-Type": "application/json", ...(options?.headers ?? {}) },
+    });
+    if (!response.ok) {
+      throw new Error(
+        response.status >= 500
+          ? "The payment service is temporarily unavailable."
+          : `The payment service rejected the request (${response.status}).`,
+      );
+    }
+    try {
+      return await response.json();
+    } catch {
+      throw new Error("The payment service returned an invalid response.");
+    }
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new Error("The payment service request timed out. Please try again.");
+    }
+    if (error instanceof TypeError) {
+      throw new Error("The payment service could not be reached. Check your connection and try again.");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
   }
-  return response.json() as Promise<T>;
+}
+
+function asRecord(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`The payment service returned an invalid ${label}.`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function asNumber(value: unknown, label: string): number {
+  const parsed = typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
+  if (!Number.isFinite(parsed)) throw new Error(`The payment service returned an invalid ${label}.`);
+  return parsed;
+}
+
+function asString(value: unknown, label: string): string {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error(`The payment service returned an invalid ${label}.`);
+  }
+  return value;
+}
+
+const validStatuses: OrderStatus[] = [
+  "CREATED", "AWAITING_ZEC", "ZEC_DETECTED", "CONFIRMING", "ZEC_CONFIRMED",
+  "PAYOUT_PROCESSING", "FIAT_SENT", "COMPLETED", "UNDERPAID", "OVERPAID",
+  "EXPIRED", "PAYOUT_FAILED", "CANCELLED",
+];
+
+function parseQuote(
+  value: unknown,
+  expectedCurrency: Currency,
+  expectedFiatAmount: number,
+  requireBackend: boolean,
+): Quote {
+  const data = asRecord(value, "quote");
+  const currency = data.currency;
+  const fiatAmount = asNumber(data.fiatAmount, "quote amount");
+  const zecAmount = asNumber(data.zecAmount, "ZEC amount");
+  const rate = asNumber(data.rate, "exchange rate");
+  const fee = asNumber(data.fee, "fee");
+  const expiresAt = asString(data.expiresAt, "quote expiry");
+  const expiry = Date.parse(expiresAt);
+  if (currency !== "NGN" && currency !== "GHS") {
+    throw new Error("The payment service returned an unsupported quote currency.");
+  }
+  const source = data.source;
+  if (source !== "backend" && source !== "live") {
+    throw new Error("The payment service returned an unsupported quote source.");
+  }
+  if (
+    currency !== expectedCurrency ||
+    Math.abs(fiatAmount - expectedFiatAmount) > 0.000001 ||
+    zecAmount <= 0 ||
+    rate <= 0 ||
+    fee < 0 ||
+    !Number.isFinite(expiry) ||
+    expiry <= Date.now() ||
+    (requireBackend && (source !== "backend" || typeof data.quoteToken !== "string" || !data.quoteToken))
+  ) {
+    throw new Error("The payment service returned an invalid or expired quote.");
+  }
+  return {
+    currency,
+    fiatAmount,
+    zecAmount,
+    rate,
+    fee,
+    expiresAt,
+    source,
+    ...(typeof data.quoteToken === "string" ? { quoteToken: data.quoteToken } : {}),
+  };
+}
+
+function parseOrder(value: unknown): Order {
+  const data = asRecord(value, "order");
+  const currency = data.currency;
+  const status = data.status;
+  const source = data.source;
+  const recipient = asRecord(data.recipient, "recipient");
+  const accountNumber = asString(recipient.accountNumber, "recipient account number");
+  const history = data.statusHistory;
+  const paymentAddress = asString(data.paymentAddress, "payment address");
+  if (
+    (currency !== "NGN" && currency !== "GHS") ||
+    typeof status !== "string" ||
+    !validStatuses.includes(status as OrderStatus) ||
+    (source !== "demo" && source !== "backend" && source !== "zpay") ||
+    (recipient.country !== "NG" && recipient.country !== "GH") ||
+    typeof recipient.bank !== "string" ||
+    typeof recipient.accountName !== "string" ||
+    !Array.isArray(history) ||
+    paymentAddress.includes("PENDING") ||
+    paymentAddress.startsWith("t1") ||
+    (source === "zpay" && !paymentAddress.startsWith("u1"))
+  ) {
+    throw new Error("The payment service returned an invalid order.");
+  }
+  const statusHistory = history.map((entry) => {
+    const item = asRecord(entry, "order history");
+    if (typeof item.status !== "string" || !validStatuses.includes(item.status as OrderStatus)) {
+      throw new Error("The payment service returned invalid order history.");
+    }
+    return {
+      status: item.status as OrderStatus,
+      at: asString(item.at, "history timestamp"),
+      note: asString(item.note, "history note"),
+    };
+  });
+  const receivedAmount = data.receivedAmount;
+  return {
+    id: asString(data.id, "order id"),
+    currency,
+    fiatAmount: asNumber(data.fiatAmount, "fiat amount"),
+    zecAmount: asNumber(data.zecAmount, "ZEC amount"),
+    ...(typeof receivedAmount === "string" || typeof receivedAmount === "number" ? { receivedAmount } : {}),
+    rate: asNumber(data.rate, "exchange rate"),
+    fee: asNumber(data.fee, "fee"),
+    recipient: {
+      country: recipient.country,
+      bank: recipient.bank,
+      accountNumber,
+      accountName: recipient.accountName,
+    },
+    paymentAddress,
+    status: status as OrderStatus,
+    createdAt: asString(data.createdAt, "order creation time"),
+    updatedAt: asString(data.updatedAt, "order update time"),
+    statusHistory,
+    source: source as Order["source"],
+    ...(typeof data.zpayPaymentRequestId === "string" ? { zpayPaymentRequestId: data.zpayPaymentRequestId } : {}),
+    ...(typeof data.zpayExpiresAt === "string" ? { zpayExpiresAt: data.zpayExpiresAt } : {}),
+    ...(typeof data.zpayReceivedZatoshis === "string" ? { zpayReceivedZatoshis: data.zpayReceivedZatoshis } : {}),
+  };
+}
+
+function getOrderAccessToken(orderId: string): string | undefined {
+  const inMemory = orderAccessTokens.get(orderId);
+  if (inMemory) return inMemory;
+  try {
+    return sessionStorage.getItem(`${ORDER_TOKEN_PREFIX}${orderId}`) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function saveOrderAccessToken(orderId: string, token: string): void {
+  orderAccessTokens.set(orderId, token);
+  try {
+    sessionStorage.setItem(`${ORDER_TOKEN_PREFIX}${orderId}`, token);
+  } catch {
+    // Keep the capability in memory for this page session when storage is disabled.
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -173,12 +368,14 @@ export async function getLiveRate(currency: Currency): Promise<LiveRate> {
 
 export async function getQuote(currency: Currency, fiatAmount: number): Promise<Quote> {
   if (isBackendConfigured()) {
-    return request<Quote>(BACKEND_ENDPOINTS.quote, {
+    return parseQuote(await request(BACKEND_ENDPOINTS.quote, {
       method: "POST",
       body: JSON.stringify({ currency, fiatAmount }),
-    });
+    }), currency, fiatAmount, true);
   }
-  // ZPay mode and demo mode both use the live market rate for quoting
+  if (!isDemoMode()) {
+    throw new Error("Transfers are unavailable because the Private Bill API is not configured.");
+  }
   const liveRate = await getLiveRate(currency);
   return calculateQuoteFromRate(currency, fiatAmount, liveRate.rate);
 }
@@ -191,26 +388,31 @@ export async function createOrder(input: {
   quote: Quote;
   recipient: Recipient;
 }): Promise<Order> {
-  // ── ZPay production mode ──────────────────────────────────────────────────
-  if (isZPayMode()) {
-    if (!backendBaseUrl()) {
-      throw new Error("The private-bill backend URL is required for ZPay orders so payments can be recorded for admin payout.");
-    }
-    return request<Order>(BACKEND_ENDPOINTS.createOrder, {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
-  }
-
-  // ── Legacy backend mode ───────────────────────────────────────────────────
   if (isBackendConfigured()) {
-    return request<Order>(BACKEND_ENDPOINTS.createOrder, {
+    if (
+      input.quote.source !== "backend" ||
+      !input.quote.quoteToken ||
+      Date.parse(input.quote.expiresAt) <= Date.now()
+    ) {
+      throw new Error("A current server-issued quote is required to create this order.");
+    }
+    const response = asRecord(await request(BACKEND_ENDPOINTS.createOrder, {
       method: "POST",
       body: JSON.stringify(input),
-    });
+    }), "order");
+    const order = parseOrder(response);
+    const accessToken = asString(response.accessToken, "order access token");
+    if (order.source === "demo") {
+      throw new Error("The payment service returned a demo order in backend mode.");
+    }
+    saveOrderAccessToken(order.id, accessToken);
+    return order;
   }
 
-  // ── Demo mode ─────────────────────────────────────────────────────────────
+  if (!isDemoMode()) {
+    throw new Error("Transfers are unavailable because the Private Bill API is not configured.");
+  }
+
   const now = new Date().toISOString();
   const order: Order = {
     id: `PB-${Math.random().toString(36).slice(2, 8).toUpperCase()}-${Date.now().toString().slice(-4)}`,
@@ -232,26 +434,29 @@ export async function createOrder(input: {
 }
 
 export async function getOrder(orderId: string): Promise<Order | null> {
-  // ── ZPay production mode ──────────────────────────────────────────────────
-  if (isZPayMode()) {
-    if (!backendBaseUrl()) throw new Error("The private-bill backend URL is required to track this ZPay order.");
-    return request<Order>(BACKEND_ENDPOINTS.getOrder(orderId));
-  }
-
-  // ── Legacy backend mode ───────────────────────────────────────────────────
   if (isBackendConfigured()) {
-    return request<Order>(BACKEND_ENDPOINTS.getOrder(orderId));
+    const token = getOrderAccessToken(orderId) ?? orderId;
+    return parseOrder(await request(BACKEND_ENDPOINTS.getOrder(orderId), {
+      headers: { Authorization: `Bearer ${token}` },
+    }));
   }
 
-  // ── Demo mode ─────────────────────────────────────────────────────────────
+  if (!isDemoMode()) {
+    throw new Error("Order tracking is unavailable because the Private Bill API is not configured.");
+  }
   return localOrders().find((order) => order.id === orderId) ?? null;
 }
 
 export async function cancelOrder(orderId: string): Promise<Order> {
-  // ZPay does not expose a cancel endpoint in the current integration.
-  // Fall through to legacy backend or demo mode.
   if (isBackendConfigured()) {
-    return request<Order>(BACKEND_ENDPOINTS.cancelOrder(orderId), { method: "POST" });
+    const token = getOrderAccessToken(orderId) ?? orderId;
+    return parseOrder(await request(BACKEND_ENDPOINTS.cancelOrder(orderId), {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    }));
+  }
+  if (!isDemoMode()) {
+    throw new Error("Order cancellation is unavailable because the Private Bill API is not configured.");
   }
   const orders = localOrders();
   const current = orders.find((order) => order.id === orderId);
@@ -268,10 +473,7 @@ export async function cancelOrder(orderId: string): Promise<Order> {
 }
 
 export async function advanceDemoOrder(orderId: string): Promise<Order> {
-  if (isBackendConfigured() || isZPayMode()) return getOrder(orderId).then((order) => {
-    if (!order) throw new Error("Order not found");
-    return order;
-  });
+  if (!isDemoMode()) throw new Error("Simulated payment status changes are disabled outside local demo mode.");
   const orders = localOrders();
   const current = orders.find((order) => order.id === orderId);
   if (!current) throw new Error("Order not found");
@@ -304,5 +506,5 @@ export async function advanceDemoOrder(orderId: string): Promise<Order> {
 }
 
 export function listLocalOrders(): Order[] {
-  return localOrders();
+  return isDemoMode() ? localOrders() : [];
 }

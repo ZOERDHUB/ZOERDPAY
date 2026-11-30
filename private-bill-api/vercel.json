@@ -1,10 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "python manage.py migrate --noinput",
+  "buildCommand": "python manage.py collectstatic --noinput",
   "functions": {
     "private_bill_backend/wsgi.py": {
       "maxDuration": 60,
-      "excludeFiles": "{venv/**,.git/**,db.sqlite3,staticfiles/**,test_order.py,orders/tests.py,__pycache__/**,**/__pycache__/**,**/*.pyc}"
+      "excludeFiles": "{venv/**,.git/**,db.sqlite3,orders/tests.py,__pycache__/**,**/__pycache__/**,**/*.pyc}"
     }
   }
 }

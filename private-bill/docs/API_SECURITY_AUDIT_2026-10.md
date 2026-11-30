@@ -1,59 +1,51 @@
 # Private Bill API security and release audit
 
-Status: **IN PROGRESS / NOT APPROVED FOR LIVE PAYMENTS**
-Scope: FrankJanePartner/private-bill, baseline `main` as inspected 2026-10-24.
-This report distinguishes verified source observations from tests not yet executed.
+Status: **NOT APPROVED FOR LIVE CUSTOMER PAYMENTS**
 
-## Confirmed source observations
+## Scope
 
-1. `client/src/lib/privateBillApi.ts` selects the backend only when `VITE_PRIVATE_BILL_API_BASE_URL` is set. Otherwise it stores demo orders in browser localStorage and supports simulated status transitions. The placeholder receiving address is `ZEC_ADDRESS_PENDING_BACKEND_ENDPOINT`.
-2. `BACKEND_HANDOFF.md` specifies quote, create-order, order-status, cancellation, and payment-status API contracts, but the contract itself is not evidence of a production backend.
-3. `server/_core/index.ts` exposes a public live-rate proxy and mounts a tRPC router. The inspected `server/routers.ts` exposes system and auth routes, not the Private Bill order API routes described in the handoff.
-4. `README.md` requires a backend URL, ZPay credentials, payment tolerance, and persistent database for real orders. Until configured, the app is a demo and cannot verify Zcash deposits.
-5. `calculateQuoteFromRate` in the frontend uses JavaScript numbers and rounds ZEC to 8 decimal places. Production quotes must be independently calculated and frozen server-side using decimal/integer-safe arithmetic, with immutable rate and fee snapshots.
-6. `server/_core/index.ts` allows JSON and URL-encoded request bodies up to 50 MB globally. Review and reduce limits on payment-facing endpoints to minimize abuse.
-7. The frontend `request()` helper does not visibly add an authorization token; whether public endpoints require authentication and how rate limiting works must be established in the backend.
+Reviewed the frontend transfer adapter and order flow, Django routes/models/admin/payment helpers/settings, Vercel configurations, migrations, tests, and existing handoff documentation in the current `ZOERDHUB/ZOERDPAY` checkout. This checkout does not contain the OTP participant-authentication/email-template product described by Directive 069.
 
-## P0 blockers before accepting real funds
+No live VPS, production database, wallet, or customer data was accessed or changed.
 
-- [ ] Locate and audit the **actual deployed Private Bill API**. Confirm routes, deployment owner, authentication, CORS, TLS, secrets, and database persistence.
-- [ ] Ensure production cannot silently fall back to demo mode or show simulated payment completion as real.
-- [ ] Validate recipient currency, country, payout method, bank details, quote expiry, amount bounds, and decimal precision on the server.
-- [ ] Issue a unique order ID and payment request/address through a trusted backend; never generate payment instructions or accept payment claims from client-controlled data.
-- [ ] Persist order, payment-request ID, address, fiat amount, ZEC amount in zatoshis, fee, quote snapshot, expiry, recipient, and an append-only status history.
-- [ ] Verify on-chain payment association, chain/network, confirmations, underpayment, overpayment, duplicate deposits, reorgs, and expiration.
-- [ ] Make deposit matching and payout processing idempotent and transactionally safe, including retries, concurrency, and double-payout prevention.
-- [ ] Enforce authenticated and authorized admin payout actions; log who approved each transition, when, and why.
-- [ ] Confirm real fiat payout integration, provider reconciliation, failure recovery, and manual review workflow. Never mark `COMPLETED` solely on client input.
-- [ ] Add rate limiting, safe error responses, audit logging without secrets/PII leakage, monitoring, backups, and incident response.
-- [ ] Test a full payment lifecycle in a non-production environment before a production release decision.
+## Issues addressed
 
-## API contract verification matrix
+- Production no longer silently falls back to local demo orders when the backend URL is unset.
+- Demo orders are in-memory only and development-only.
+- Backend quote values use Decimal arithmetic and a short-lived signed quote token; order creation validates the token and quote values.
+- New orders use a random bearer capability with only its hash persisted. Order read/cancel/payment routes check the capability.
+- Public receipt submission was removed, recipient account numbers are masked in API output, and ZPay orders cannot be locally cancelled.
+- Admin viewing/changing is restricted to active superusers; sensitive order values are read-only and payout-state transitions are constrained.
+- Production settings require explicit secret and host configuration; wildcard CORS was removed, security headers/cookies and endpoint throttling were configured.
+- The Vite debug collector that captured request bodies/form values and the unused browser-side ZPay client were removed.
+- Removed a stale manual order script that attempted real order creation with hard-coded quote fields.
+- Replaced Vercel build-time migrations with `collectstatic`; documented explicit migration and rollback procedures.
 
-| Route | Expected purpose | Required tests |
-| --- | --- | --- |
-| POST /api/private-bill/quote | Server-authoritative quote | invalid currency, negative/NaN/huge amounts, stale rate, rounding, expiry |
-| POST /api/private-bill/orders | Persist order and payment request | invalid recipient, forged quote, duplicate submission, unavailable ZPay, DB rollback |
-| GET /api/private-bill/orders/:id | Read persisted order | missing ID, cross-user access, sensitive field redaction |
-| POST /api/private-bill/orders/:id/cancel | Cancel eligible order | authorization, idempotency, late payment race |
-| GET /api/private-bill/orders/:id/payment | Verified deposit state | no payment, partial, overpaid, duplicate, confirmation/reorg, provider errors |
+See [IMPLEMENTATION_REPORT.md](../IMPLEMENTATION_REPORT.md), [SECURITY.md](../../private-bill-api/SECURITY.md), and [DEPLOYMENT.md](../../private-bill-api/DEPLOYMENT.md).
 
-## Work that does not require the user's desktop
+## Release blockers
 
-- [x] Review repository documentation, client adapter, server entrypoint, tRPC router, package scripts, and deployment config.
-- [x] Add GitHub Actions checks for locked dependency installation, TypeScript, unit tests, and production build.
-- [ ] Review the complete deployed API implementation and add server-side regression tests once its actual source location is identified.
-- [ ] Review all UI routes, order forms, admin pages, authentication, and error handling.
-- [ ] Run dependency/security checks and triage findings; do not claim an audit pass without results.
-- [ ] Open a draft PR and keep main unchanged until review.
+- No production fiat payout provider or payout reconciliation is implemented.
+- No chain indexer/receipt ingestion is connected; the receipt-processing helper is not exposed as an authenticated internal route.
+- The ZPay status polling path is not a substitute for independent on-chain confirmations.
+- Mandatory MFA for administrators is not implemented.
+- Shared-cache behavior for throttling, real Vercel deployment behavior, persistent PostgreSQL configuration, static asset/admin delivery, and ZPay integration have not been verified.
+- A ZPay request can be allocated before local order persistence; failure after allocation requires provider reconciliation.
+- Legacy orders without token hashes retain UUID-v4 order IDs as tracking capabilities and need an explicit migration/retirement policy.
 
-## Later desktop/production validation
+## Verification state
 
-- [ ] Confirm actual environment variables are configured **without exposing secret values**.
-- [ ] Exercise staging ZPay payment requests, confirmations, callbacks/polling, payout transitions, and reconciliation.
-- [ ] Verify production infrastructure, database migration, backups, monitoring, and rollback plan.
-- [ ] Complete security sign-off and explicit release approval.
+Local automated verification completed:
 
-## Release decision
+- Backend: 28 Django tests passed; Django system checks passed; migration check reported no model changes.
+- Frontend: TypeScript check passed; 9 tests across 3 files passed; production build passed. The environment emitted a Node engine warning (Node 24.15.0 versus the declared `>=22 <23` range).
+- Python dependency audit: `pip-audit -r requirements.txt` reported no known vulnerabilities.
+- Frontend production dependency audit: `pnpm audit --prod` exits non-zero with 0 critical, 22 high, 52 moderate, and 12 low findings; these remain unresolved.
+- Local production-preview browser check confirmed that an unset API base URL blocks transfers and does not create a demo order. This does not verify a hosted deployment or payment flow.
+- `git diff --check` passed.
 
-**NO-GO for real customer funds at this stage.** Frontend and contract presence are not proof of a functioning, safe payment backend. CI passing would validate only the tests/build it runs, not real payment or payout correctness.
+No comprehensive static-analysis or secret-scanning result is claimed. No Linux AMD64 release artifact, checksum, or deployment evidence was produced. The working tree remains modified and uncommitted.
+
+## Decision
+
+**NO-GO for real customer funds.** A passing unit suite or successful build would not establish operational payment/payout safety. Resolve the blockers, verify staging integrations and recovery, and obtain operator acceptance before deployment.

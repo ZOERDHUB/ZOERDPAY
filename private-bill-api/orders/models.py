@@ -7,12 +7,12 @@ from django.utils import timezone
 class Order(models.Model):
     id = models.CharField(max_length=50, primary_key=True)
     currency = models.CharField(max_length=10)
-    fiatAmount = models.FloatField()
-    zecAmount = models.FloatField()
+    fiatAmount = models.DecimalField(max_digits=15, decimal_places=2)
+    zecAmount = models.DecimalField(max_digits=18, decimal_places=8)
     expectedAmount = models.DecimalField(max_digits=18, decimal_places=8, default=Decimal('0.00000000'))
     receivedAmount = models.DecimalField(max_digits=18, decimal_places=8, default=Decimal('0.00000000'))
-    rate = models.FloatField()
-    fee = models.FloatField()
+    rate = models.DecimalField(max_digits=22, decimal_places=8)
+    fee = models.DecimalField(max_digits=15, decimal_places=2)
     recipientCountry = models.CharField(max_length=10)
     recipientBank = models.CharField(max_length=100)
     recipientAccountNumber = models.CharField(max_length=50)
@@ -29,6 +29,7 @@ class Order(models.Model):
     createdAt = models.DateTimeField(default=timezone.now)
     updatedAt = models.DateTimeField(default=timezone.now)
     source = models.CharField(max_length=20, default='backend')
+    accessTokenHash = models.CharField(max_length=64, blank=True, default='')
 
     def __str__(self):
         return self.id

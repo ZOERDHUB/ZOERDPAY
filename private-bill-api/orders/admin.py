@@ -103,9 +103,25 @@ class OrderAdmin(CSVExportAdmin):
     list_filter = ('status', 'currency', 'source')
     search_fields = ('id', 'paymentAddress', 'transactionHash', 'recipientAccountNumber', 'recipientAccountName')
     readonly_fields = (
-        'createdAt', 'updatedAt', 'paymentDetectedAt', 'paymentConfirmedAt', 'completedAt'
+        'id', 'currency', 'fiatAmount', 'zecAmount', 'expectedAmount', 'receivedAmount',
+        'rate', 'fee', 'recipientCountry', 'recipientBank', 'recipientAccountNumber',
+        'recipientAccountName', 'paymentAddress', 'transactionHash', 'blockNumber',
+        'confirmations', 'paymentDetectedAt', 'paymentConfirmedAt', 'completedAt',
+        'createdAt', 'updatedAt', 'source', 'accessTokenHash',
     )
     inlines = (OrderHistoryInline,)
+
+    def has_view_permission(self, request, obj=None):
+        return bool(request.user.is_active and request.user.is_superuser)
+
+    def has_change_permission(self, request, obj=None):
+        return bool(request.user.is_active and request.user.is_superuser)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
     def save_model(self, request, obj, form, change):
         previous_status = None

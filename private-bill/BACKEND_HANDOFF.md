@@ -1,39 +1,31 @@
-# ZOERDPay backend handoff
+# Private Bill backend handoff
 
-The recreated frontend follows the cumulative Quest 01–12 implementation from `quest/12-0xweb3devrel`, but all external integrations are isolated behind the adapter at `client/src/lib/privateBillApi.ts`.
+The client adapter at `client/src/lib/privateBillApi.ts` calls the Django API in `../private-bill-api` when `VITE_PRIVATE_BILL_API_BASE_URL` is configured. The frontend does not contain ZPay credentials.
 
-## Configuration
+## Implemented API routes
 
-Set `VITE_PRIVATE_BILL_API_BASE_URL` to the backend base URL in the deployed environment. When it is not set, the app runs in clearly labeled demo mode with local order persistence and a status simulator. No private keys or provider credentials are stored in the browser.
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/private-bill/quote` | Validate input and return an expiring, server-signed Decimal quote |
+| `POST` | `/api/private-bill/orders` | Verify the signed quote, allocate a ZPay request, persist an order, and return a one-time order capability |
+| `GET` | `/api/private-bill/orders/:orderId` | Return the authorized order and refresh its ZPay payment status |
+| `POST` | `/api/private-bill/orders/:orderId/cancel` | Cancel only eligible local/demo orders; ZPay requests currently return `409` |
+| `GET` | `/api/private-bill/orders/:orderId/payment` | Return the saved payment status |
 
-For ZPay payments, configure `VITE_PRIVATE_BILL_API_BASE_URL` and set `ZPAY_API_BASE_URL`, `ZPAY_API_KEY`, and `PAYMENT_TOLERANCE_ZEC=0.000001` on the backend. The tolerance is an absolute amount: `0.000001` ZEC (100 zatoshis) above or below the quote is accepted. The backend creates and stores the order and payment request together, then checks ZPay during status refresh. Once the amount is within tolerance, it advances the saved order through `ZEC_CONFIRMED` to `PAYOUT_PROCESSING`; an admin can mark the payout `COMPLETED` directly (or use `FIAT_SENT` as an intermediate audit status). Configure `DATABASE_URL` in production so orders and status history persist across backend restarts.
+Newly created orders return an `accessToken` once. The browser sends it as `Authorization: Bearer <token>` on subsequent order requests and stores it in session storage, with an in-memory fallback. The backend stores only a SHA-256 token hash. Losing that token means the new order cannot be accessed through the browser; it is not recoverable from the order ID.
 
-## Endpoint contracts
+Quote responses contain `currency`, `fiatAmount`, `zecAmount`, `rate`, `fee`, `expiresAt`, `source: "backend"`, and `quoteToken`. The signed token binds the quote values and expires after ten minutes. Create-order requires those exact values and a recipient whose country matches the quote currency.
 
-| Adapter method |   HTTP | Backend-supplied path                       | Expected response                                                                |
-| -------------- | -----: | ------------------------------------------- | -------------------------------------------------------------------------------- |
-| `getQuote`     | `POST` | `/api/private-bill/quote`                   | `{ currency, fiatAmount, zecAmount, rate, fee, expiresAt, source: "backend" }`   |
-| `createOrder`  | `POST` | `/api/private-bill/orders`                  | `Order` including a unique id, recipient, status, and real ZEC receiving address |
-| `getOrder`     |  `GET` | `/api/private-bill/orders/:orderId`         | Current `Order`, including status history and payment information                |
-| `cancelOrder`  | `POST` | `/api/private-bill/orders/:orderId/cancel`  | Updated cancelled `Order`                                                        |
-| `checkPayment` |  `GET` | `/api/private-bill/orders/:orderId/payment` | Payment detection, received amount, confirmations, and any exception state       |
+## Order and payment limitations
 
-## Order lifecycle
+The ZPay client allocates a mainnet Unified Address and both order GET routes poll the associated request. If ZPay cannot be reached or returns mismatched/invalid data, the API responds `503` rather than presenting the old status as verified. This is not a chain indexer. The separate `process_payment_receipt` helper is not exposed as a public route or connected to an ingestion service.
 
-The UI is prepared for the following states:
+The repository has no fiat payout provider. Django admin supports a constrained set of status changes; an operator selecting a payout status does not cause or verify a bank transfer. Do not treat `PAYOUT_PROCESSING`, `FIAT_SENT`, or `COMPLETED` as proof of provider execution.
 
-`CREATED → AWAITING_ZEC → ZEC_DETECTED → CONFIRMING → ZEC_CONFIRMED → PAYOUT_PROCESSING → FIAT_SENT → COMPLETED`
+The API still requires a production design for upstream ZPay request reconciliation if local persistence fails after address allocation, multi-instance shared throttling, administrator MFA, audit logging, and customer-support recovery for lost order tokens.
 
-Exceptional states are also supported: `UNDERPAID`, `OVERPAID`, `EXPIRED`, `PAYOUT_FAILED`, and `CANCELLED`.
+## Local frontend behavior
 
-Each status history entry should include a status, UTC timestamp, and human-readable note. The backend must be authoritative for payment detection and confirmation; the browser must never mark an order funded merely because a user says they sent ZEC.
+When the backend is not configured, only a local Vite development server (`import.meta.env.DEV`) can use the demo flow. Demo orders exist in memory only, use no real address, and can simulate statuses. Production builds fail closed instead of creating fake transfer orders. A live Coinbase exchange-rate proxy is not a real quote or payment backend.
 
-## Backend responsibilities
-
-The supplied backend should own quote expiry, order persistence, unique receiving-address generation, Zcash node/indexer monitoring, idempotent payment association, confirmation thresholds, payout provider calls, payout retries, rate/fee snapshots, and exception handling. Provider secrets must remain server-side.
-
-The frontend currently shows `ZEC_ADDRESS_PENDING_BACKEND_ENDPOINT` when no backend is configured. Replace that value only by returning a real `paymentAddress` from the `createOrder` response; do not hard-code a production address in client code.
-
-## Live quote behavior
-
-When `VITE_PRIVATE_BILL_API_BASE_URL` is not configured, ZOERDPay reads the current ZEC exchange rates for NGN and GHS through the same-origin `/api/private-bill/rates` server proxy. The proxy fetches Coinbase’s exchange-rate endpoint server-side, avoiding browser DNS/CORS failures, and the UI refreshes it every 60 seconds. The displayed ZEC amount is recalculated immediately as the user edits the fiat amount. Once the supplied quote endpoint is configured, it becomes authoritative and the backend should include its own fee, expiry, and pricing-source metadata.
+For deployment, backups, environment variables, and rollback steps, see [DEPLOYMENT.md](../private-bill-api/DEPLOYMENT.md). Security limitations are listed in [SECURITY.md](../private-bill-api/SECURITY.md).

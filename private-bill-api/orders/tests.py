@@ -1,9 +1,12 @@
+import hashlib
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import requests
 from django.contrib.admin.sites import AdminSite
 from django.contrib.auth import get_user_model
+from django.core.management import call_command, CommandError
 from django.test import RequestFactory, SimpleTestCase, TestCase
 from rest_framework.test import APIClient
 
@@ -47,7 +50,17 @@ class ZPayAddressAllocationTests(SimpleTestCase):
 class PaymentLifecycleTests(TestCase):
     @patch.dict('os.environ', {'ZPAY_API_BASE_URL': 'https://zpay.example', 'ZPAY_API_KEY': 'server-key'})
     @patch('orders.wallet.requests.post')
-    def test_order_is_saved_when_zpay_payment_request_is_created(self, post):
+    @patch('orders.views.requests.get')
+    def test_order_is_saved_when_zpay_payment_request_is_created(self, get, post):
+        rates = Mock()
+        rates.json.return_value = {'data': {'rates': {'NGN': '5000.00', 'GHS': '50.00'}}}
+        zpay_status = Mock()
+        zpay_status.json.return_value = {
+            'id': '2f1c5de2-9da6-4afb-9155-a464d18a437b',
+            'address': 'u1testpaymentaddress',
+            'received_zatoshis': '0',
+        }
+        get.side_effect = [rates, zpay_status]
         response = Mock()
         response.json.return_value = {
             'id': '2f1c5de2-9da6-4afb-9155-a464d18a437b',
@@ -55,10 +68,16 @@ class PaymentLifecycleTests(TestCase):
         }
         post.return_value = response
 
-        result = APIClient().post('/api/private-bill/orders', {
-            'quote': {'currency': 'NGN', 'fiatAmount': 5000, 'zecAmount': 1, 'rate': 5000, 'fee': 0,
-                      'expiresAt': '2026-09-30T20:00:00Z', 'source': 'live'},
-            'recipient': {'country': 'NG', 'bank': 'Test Bank', 'accountNumber': '123456', 'accountName': 'Jane Doe'},
+        client = APIClient()
+        quote = client.post('/api/private-bill/quote', {
+            'currency': 'NGN',
+            'fiatAmount': '5000.00',
+        }, format='json')
+        self.assertEqual(quote.status_code, 200)
+
+        result = client.post('/api/private-bill/orders', {
+            'quote': quote.data,
+            'recipient': {'country': 'NG', 'bank': 'Test Bank', 'accountNumber': '12345678', 'accountName': 'Jane Doe'},
         }, format='json')
 
         self.assertEqual(result.status_code, 201)
@@ -66,6 +85,147 @@ class PaymentLifecycleTests(TestCase):
         self.assertEqual(order.status, 'AWAITING_ZEC')
         self.assertEqual(order.source, 'zpay')
         self.assertEqual(order.statusHistory.count(), 1)
+        self.assertEqual(len(result.data['accessToken']), 43)
+        self.assertEqual(result.data['recipient']['accountNumber'], '••••5678')
+        self.assertEqual(order.zecAmount, Decimal('1.01500000'))
+
+        unauthorized = client.get(f'/api/private-bill/orders/{order.id}')
+        self.assertEqual(unauthorized.status_code, 404)
+        authorized = client.get(
+            f'/api/private-bill/orders/{order.id}',
+            HTTP_AUTHORIZATION=f"Bearer {result.data['accessToken']}",
+        )
+        self.assertEqual(authorized.status_code, 200)
+        self.assertEqual(authorized.data['recipient']['accountNumber'], '••••5678')
+
+    @patch.dict('os.environ', {'ZPAY_API_BASE_URL': 'https://zpay.example', 'ZPAY_API_KEY': 'server-key'})
+    @patch('orders.views.requests.get', side_effect=requests.Timeout)
+    def test_payment_status_routes_report_provider_outage_instead_of_stale_success(self, get):
+        token = 'customer-capability'
+        order = Order.objects.create(
+            id='PB-PROVIDER-TIMEOUT', currency='NGN', fiatAmount=Decimal('5000.00'),
+            zecAmount=Decimal('1.00000000'), rate=Decimal('5000.00000000'),
+            fee=Decimal('75.00'), recipientCountry='NG', recipientBank='Test Bank',
+            recipientAccountNumber='12345678', recipientAccountName='Jane Doe',
+            paymentAddress='u1provideroutage', status='AWAITING_ZEC', source='zpay',
+            accessTokenHash=hashlib.sha256(token.encode()).hexdigest(),
+        )
+        client = APIClient()
+        headers = {'HTTP_AUTHORIZATION': f'Bearer {token}'}
+
+        for path in (
+            f'/api/private-bill/orders/{order.id}',
+            f'/api/private-bill/orders/{order.id}/payment',
+        ):
+            result = client.get(path, **headers)
+            self.assertEqual(result.status_code, 503)
+            self.assertIn('could not be verified', result.data['error'])
+
+        get.assert_called()
+        order.refresh_from_db()
+        self.assertEqual(order.status, 'AWAITING_ZEC')
+
+    @patch('orders.views.requests.get')
+    def test_quote_uses_decimal_amounts_and_rejects_invalid_values(self, get):
+        rates = Mock()
+        rates.json.return_value = {'data': {'rates': {'NGN': '100000.00', 'GHS': '50.00'}}}
+        get.return_value = rates
+        client = APIClient()
+
+        result = client.post('/api/private-bill/quote', {
+            'currency': 'NGN',
+            'fiatAmount': '100.10',
+        }, format='json')
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.data['fiatAmount'], '100.10')
+        self.assertEqual(result.data['fee'], '75.00')
+        self.assertEqual(result.data['source'], 'backend')
+        self.assertTrue(result.data['quoteToken'])
+
+        for invalid_amount in ('0', '-1', '100000000.01', 'NaN', '1.001'):
+            invalid = client.post('/api/private-bill/quote', {
+                'currency': 'NGN',
+                'fiatAmount': invalid_amount,
+            }, format='json')
+            self.assertEqual(invalid.status_code, 400, invalid_amount)
+
+    @patch.dict('os.environ', {'ZPAY_API_BASE_URL': 'https://zpay.example', 'ZPAY_API_KEY': 'server-key'})
+    @patch('orders.wallet.requests.post')
+    @patch('orders.views.requests.get')
+    def test_order_rejects_tampered_signed_quote_before_allocating_address(self, get, post):
+        rates = Mock()
+        rates.json.return_value = {'data': {'rates': {'NGN': '5000.00', 'GHS': '50.00'}}}
+        get.return_value = rates
+        quote = APIClient().post('/api/private-bill/quote', {
+            'currency': 'NGN',
+            'fiatAmount': '5000.00',
+        }, format='json')
+        changed_quote = dict(quote.data)
+        changed_quote['zecAmount'] = '0.00000001'
+
+        result = APIClient().post('/api/private-bill/orders', {
+            'quote': changed_quote,
+            'recipient': {'country': 'NG', 'bank': 'Test Bank', 'accountNumber': '12345678', 'accountName': 'Jane Doe'},
+        }, format='json')
+
+        self.assertEqual(result.status_code, 400)
+        post.assert_not_called()
+
+    def test_public_receipt_submission_cannot_advance_an_order(self):
+        order = Order.objects.create(
+            id='PB-PUBLIC-RECEIPT', currency='NGN', fiatAmount=Decimal('5000.00'),
+            zecAmount=Decimal('1.00000000'), rate=Decimal('5000.00000000'),
+            fee=Decimal('75.00'), recipientCountry='NG', recipientBank='Test Bank',
+            recipientAccountNumber='12345678', recipientAccountName='Jane Doe',
+            paymentAddress='u1receiptguard', status='AWAITING_ZEC',
+        )
+
+        result = APIClient().post(f'/api/private-bill/orders/{order.id}/payment', {
+            'transactionHash': 'forged-tx',
+            'amountReceived': '1.00000000',
+            'confirmations': 100,
+            'paymentAddress': order.paymentAddress,
+        }, format='json')
+
+        self.assertEqual(result.status_code, 405)
+        order.refresh_from_db()
+        self.assertEqual(order.status, 'AWAITING_ZEC')
+        self.assertIsNone(order.transactionHash)
+
+    def test_zpay_order_cannot_be_cancelled_by_changing_local_status(self):
+        order = Order.objects.create(
+            id='PB-ZPAY-CANCEL', currency='NGN', fiatAmount=Decimal('5000.00'),
+            zecAmount=Decimal('1.00000000'), rate=Decimal('5000.00000000'),
+            fee=Decimal('75.00'), recipientCountry='NG', recipientBank='Test Bank',
+            recipientAccountNumber='12345678', recipientAccountName='Jane Doe',
+            paymentAddress='u1cancelguard', status='AWAITING_ZEC', source='zpay',
+        )
+        token = 'customer-capability'
+        order.accessTokenHash = hashlib.sha256(token.encode()).hexdigest()
+        order.save(update_fields=['accessTokenHash'])
+
+        result = APIClient().post(
+            f'/api/private-bill/orders/{order.id}/cancel',
+            {},
+            format='json',
+            HTTP_AUTHORIZATION=f'Bearer {token}',
+        )
+
+        self.assertEqual(result.status_code, 409)
+        order.refresh_from_db()
+        self.assertEqual(order.status, 'AWAITING_ZEC')
+
+    def test_admin_mutation_is_superuser_only_and_order_data_is_read_only(self):
+        order_admin = OrderAdmin(Order, AdminSite())
+        request = RequestFactory().get('/admin/orders/order/')
+        request.user = SimpleNamespace(is_active=True, is_superuser=False)
+
+        self.assertFalse(order_admin.has_view_permission(request))
+        self.assertFalse(order_admin.has_change_permission(request))
+        self.assertFalse(order_admin.has_add_permission(request))
+        self.assertFalse(order_admin.has_delete_permission(request))
+        self.assertIn('recipientAccountNumber', order_admin.readonly_fields)
+        self.assertIn('expectedAmount', order_admin.readonly_fields)
 
     def test_admin_status_dropdown_exposes_only_the_next_payout_state(self):
         order = Order.objects.create(
@@ -405,3 +565,22 @@ class PaymentLifecycleTests(TestCase):
         self.assertTrue(user.is_staff)
         self.assertTrue(user.is_superuser)
         self.assertEqual(user.email, email)
+
+    def test_bootstrap_does_not_reset_existing_super_admin_credentials(self):
+        User = get_user_model()
+        user = User.objects.create_superuser(
+            username='ZOERDHUB',
+            email='zoerdhub@gmail.com',
+            password='approved-password',
+        )
+        with patch.dict('os.environ', {
+            'SUPER_ADMIN_USERNAME': 'ZOERDHUB',
+            'SUPER_ADMIN_EMAIL': 'another@example.com',
+            'SUPER_ADMIN_PASSWORD': 'unapproved-password',
+        }):
+            call_command('create_super_admin', stdout=Mock())
+
+        user.refresh_from_db()
+        self.assertTrue(user.check_password('approved-password'))
+        self.assertFalse(user.check_password('unapproved-password'))
+        self.assertEqual(user.email, 'zoerdhub@gmail.com')

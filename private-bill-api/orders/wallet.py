@@ -8,8 +8,10 @@ ZOERDPay.
 
 import os
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from urllib.parse import urlparse
 
 import requests
+from django.conf import settings
 
 
 class WalletUnavailable(Exception):
@@ -17,6 +19,26 @@ class WalletUnavailable(Exception):
 
 
 ZATOSHIS_PER_ZEC = Decimal("100000000")
+
+
+def get_zpay_api_base_url() -> str:
+    raw_url = os.environ.get("ZPAY_API_BASE_URL", "").strip()
+    parsed = urlparse(raw_url)
+    local_http = settings.DEBUG and parsed.scheme == "http" and parsed.hostname in {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    }
+    if (
+        not parsed.hostname
+        or (parsed.scheme != "https" and not local_http)
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise WalletUnavailable("ZPay must be configured with a trusted HTTPS API base URL")
+    return raw_url.rstrip("/")
 
 
 def _amount_to_zatoshis(zec_amount) -> str:
@@ -42,7 +64,7 @@ def generate_payment_request(order_id: str, zec_amount) -> dict:
     The order reference is used as the Idempotency-Key, so a retry cannot allocate a
     different address for the same order.
     """
-    api_base_url = os.environ.get("ZPAY_API_BASE_URL", "").rstrip("/")
+    api_base_url = get_zpay_api_base_url()
     api_key = os.environ.get("ZPAY_API_KEY", "")
     if not api_base_url or not api_key:
         raise WalletUnavailable("ZPay is not configured")
