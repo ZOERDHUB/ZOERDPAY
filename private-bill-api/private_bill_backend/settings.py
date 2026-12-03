@@ -209,3 +209,6 @@ SPECTACULAR_SETTINGS = {
     'VERSION': '1.0.0',
     'SERVE_INCLUDE_SCHEMA': False,
 }
+
+# Activate admin-managed payout routes only after the database migration is verified.
+PAYOUT_ROUTES_READY = os.environ.get('ZOERDPAY_ROUTES_READY', '0') == '1'
