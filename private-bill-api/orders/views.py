@@ -7,6 +7,7 @@ from datetime import timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import requests
+from django.conf import settings
 from django.core import signing
 from django.db import OperationalError, transaction
 from django.utils import timezone
@@ -51,6 +52,15 @@ class PaymentStatusUnavailable(Exception):
 @throttle_classes([QuoteThrottle])
 def payout_options(request):
     """Publish only operational bank routes. Never advertise unfinished cash-agent support."""
+    if not settings.PAYOUT_ROUTES_READY:
+        return Response({
+            'routes': [
+                {'country': 'NG', 'countryName': 'Nigeria', 'currency': 'NGN', 'currencySymbol': '₦', 'methods': ['bank_transfer']},
+                {'country': 'GH', 'countryName': 'Ghana', 'currency': 'GHS', 'currencySymbol': 'GH₵', 'methods': ['bank_transfer']},
+            ],
+            'cashAgentAvailable': False,
+            'status': 'legacy_routes_pending_admin_activation',
+        })
     routes = SupportedPayoutRoute.objects.filter(
         enabled=True, bank_transfer_enabled=True,
         currency_code__in=('NGN', 'GHS'),
@@ -78,7 +88,7 @@ def quote(request):
         return Response(request_serializer.errors, status=status.HTTP_400_BAD_REQUEST)
     currency = request_serializer.validated_data['currency']
     fiat_amount = request_serializer.validated_data['fiatAmount']
-    if not SupportedPayoutRoute.objects.filter(enabled=True, bank_transfer_enabled=True, currency_code=currency).exists():
+    if settings.PAYOUT_ROUTES_READY and not SupportedPayoutRoute.objects.filter(enabled=True, bank_transfer_enabled=True, currency_code=currency).exists():
         return Response({'error': 'This payout currency is not currently enabled.'}, status=status.HTTP_400_BAD_REQUEST)
 
     try:
@@ -138,7 +148,7 @@ def create_order(request):
 
     quote_data = request_serializer.validated_data['quote']
     recipient_data = request_serializer.validated_data['recipient']
-    if not SupportedPayoutRoute.objects.filter(enabled=True, bank_transfer_enabled=True, currency_code=quote_data['currency'], country_code=recipient_data['country']).exists():
+    if settings.PAYOUT_ROUTES_READY and not SupportedPayoutRoute.objects.filter(enabled=True, bank_transfer_enabled=True, currency_code=quote_data['currency'], country_code=recipient_data['country']).exists():
         return Response({'error': 'The requested payout route is not currently available.'}, status=status.HTTP_400_BAD_REQUEST)
     try:
         signed_quote = signing.loads(
