@@ -41,6 +41,11 @@ elif DEBUG:
 else:
     raise ImproperlyConfigured('DJANGO_ALLOWED_HOSTS must contain the deployed API hostnames.')
 
+# The verified production API hostname is stable across Vercel deployments.
+# Preserve all configured allowed hosts, including the original Vercel alias.
+if 'api.zoerdpay.com' not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append('api.zoerdpay.com')
+
 def parse_origin_list(variable):
     return [origin.strip().rstrip('/') for origin in os.environ.get(variable, '').split(',') if origin.strip()]
 
