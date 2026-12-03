@@ -1,3 +1,4 @@
+from django.conf import settings
 from unittest.mock import Mock, patch
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
@@ -57,3 +58,8 @@ class PaymentRouteTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['status'], 'legacy_routes_pending_admin_activation')
         self.assertEqual({r['currency'] for r in response.data['routes']}, {'NGN', 'GHS'})
+
+
+class ProductionHostConfigurationTests(TestCase):
+    def test_verified_api_custom_domain_allowed(self):
+        self.assertIn('api.zoerdpay.com', settings.ALLOWED_HOSTS)
