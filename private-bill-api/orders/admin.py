@@ -1,6 +1,7 @@
 import csv
 
 from django import forms
+from django.conf import settings
 from django.contrib import admin
 from django.db import transaction
 from django.core.exceptions import PermissionDenied
@@ -161,7 +162,6 @@ class OrderHistoryAdmin(CSVExportAdmin):
         return False
 
 
-@admin.register(SupportedPayoutRoute)
 class SupportedPayoutRouteAdmin(admin.ModelAdmin):
     """Superuser controls supported countries and payout methods.
 
@@ -192,3 +192,7 @@ class SupportedPayoutRouteAdmin(admin.ModelAdmin):
         obj.country_code = obj.country_code.upper().strip()
         obj.currency_code = obj.currency_code.upper().strip()
         super().save_model(request, obj, form, change)
+
+
+if settings.PAYOUT_ROUTES_READY:
+    admin.site.register(SupportedPayoutRoute, SupportedPayoutRouteAdmin)
