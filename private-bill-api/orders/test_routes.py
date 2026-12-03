@@ -1,9 +1,10 @@
 from unittest.mock import Mock, patch
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 from .models import SupportedPayoutRoute
 
+@override_settings(PAYOUT_ROUTES_READY=True)
 class PaymentRouteTests(TestCase):
     def setUp(self):
         self.client = APIClient()
@@ -49,3 +50,10 @@ class PaymentRouteTests(TestCase):
         self.assertFalse(instance.has_change_permission(request))
         request.user = admin
         self.assertTrue(instance.has_change_permission(request))
+
+    @override_settings(PAYOUT_ROUTES_READY=False)
+    def test_old_production_database_has_safe_fallback_until_migration(self):
+        response = self.client.get('/api/private-bill/options')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['status'], 'legacy_routes_pending_admin_activation')
+        self.assertEqual({r['currency'] for r in response.data['routes']}, {'NGN', 'GHS'})
