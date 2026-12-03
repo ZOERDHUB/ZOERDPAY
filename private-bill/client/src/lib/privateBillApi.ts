@@ -34,7 +34,7 @@ export async function getPayoutOptions(): Promise<PayoutOptions> {
   }
   const value = asRecord(await request("/api/private-bill/options"), "payout options");
   if (!Array.isArray(value.routes)) throw new Error("The server returned invalid payout routes.");
-  const routes = value.routes.map((item: unknown) => {
+  const routes: PayoutRoute[] = value.routes.map((item: unknown): PayoutRoute => {
     const route = asRecord(item, "payout route");
     if (
       (route.country !== "NG" && route.country !== "GH") ||
