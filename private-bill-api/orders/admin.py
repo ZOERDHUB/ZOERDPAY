@@ -1,13 +1,14 @@
 import csv
 
 from django import forms
+from django.conf import settings
 from django.contrib import admin
 from django.db import transaction
 from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse
 from django.utils import timezone
 
-from .models import Order, OrderHistory
+from .models import Order, OrderHistory, SupportedPayoutRoute
 
 
 admin.site.site_header = 'ZOERDPay administration'
@@ -159,3 +160,39 @@ class OrderHistoryAdmin(CSVExportAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+class SupportedPayoutRouteAdmin(admin.ModelAdmin):
+    """Superuser controls supported countries and payout methods.
+
+    Cash agent routing is reserved until a verified assigned-agent workflow exists.
+    """
+    list_display = ('country_name', 'country_code', 'currency_code', 'enabled', 'bank_transfer_enabled', 'cash_agent_enabled', 'updated_at')
+    list_filter = ('enabled', 'bank_transfer_enabled', 'cash_agent_enabled')
+    search_fields = ('country_name', 'country_code', 'currency_code')
+    fields = ('country_name', 'country_code', 'currency_code', 'currency_symbol', 'enabled', 'bank_transfer_enabled', 'cash_agent_enabled', 'notes')
+    actions = None
+
+    def has_module_permission(self, request):
+        return request.user.is_active and request.user.is_superuser
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_active and request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return request.user.is_active and request.user.is_superuser
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_active and request.user.is_superuser
+
+    def has_delete_permission(self, request, obj=None):
+        return request.user.is_active and request.user.is_superuser
+
+    def save_model(self, request, obj, form, change):
+        obj.country_code = obj.country_code.upper().strip()
+        obj.currency_code = obj.currency_code.upper().strip()
+        super().save_model(request, obj, form, change)
+
+
+if settings.PAYOUT_ROUTES_READY:
+    admin.site.register(SupportedPayoutRoute, SupportedPayoutRouteAdmin)

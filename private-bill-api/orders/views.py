@@ -7,6 +7,7 @@ from datetime import timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import requests
+from django.conf import settings
 from django.core import signing
 from django.db import OperationalError, transaction
 from django.utils import timezone
@@ -17,7 +18,7 @@ from rest_framework.decorators import api_view, throttle_classes
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 
-from .models import Order, OrderHistory
+from .models import Order, OrderHistory, SupportedPayoutRoute
 from .payment import evaluate_payment_status
 from .serializers import (
     CreateOrderRequestSerializer,
@@ -46,6 +47,35 @@ class PaymentStatusUnavailable(Exception):
     pass
 
 
+
+@api_view(['GET'])
+@throttle_classes([QuoteThrottle])
+def payout_options(request):
+    """Publish only operational bank routes. Never advertise unfinished cash-agent support."""
+    if not settings.PAYOUT_ROUTES_READY:
+        return Response({
+            'routes': [
+                {'country': 'NG', 'countryName': 'Nigeria', 'currency': 'NGN', 'currencySymbol': '₦', 'methods': ['bank_transfer']},
+                {'country': 'GH', 'countryName': 'Ghana', 'currency': 'GHS', 'currencySymbol': 'GH₵', 'methods': ['bank_transfer']},
+            ],
+            'cashAgentAvailable': False,
+            'status': 'legacy_routes_pending_admin_activation',
+        })
+    routes = SupportedPayoutRoute.objects.filter(
+        enabled=True, bank_transfer_enabled=True,
+        currency_code__in=('NGN', 'GHS'),
+    ).order_by('country_name', 'currency_code')
+    return Response({
+        'routes': [{
+            'country': r.country_code, 'countryName': r.country_name,
+            'currency': r.currency_code, 'currencySymbol': r.currency_symbol,
+            'methods': ['bank_transfer'],
+        } for r in routes],
+        'cashAgentAvailable': False,
+        'status': 'limited_manual_fiat_operations',
+    })
+
+
 @extend_schema(
     request=QuoteRequestSerializer,
     responses={200: QuoteSerializer},
@@ -58,6 +88,8 @@ def quote(request):
         return Response(request_serializer.errors, status=status.HTTP_400_BAD_REQUEST)
     currency = request_serializer.validated_data['currency']
     fiat_amount = request_serializer.validated_data['fiatAmount']
+    if settings.PAYOUT_ROUTES_READY and not SupportedPayoutRoute.objects.filter(enabled=True, bank_transfer_enabled=True, currency_code=currency).exists():
+        return Response({'error': 'This payout currency is not currently enabled.'}, status=status.HTTP_400_BAD_REQUEST)
 
     try:
         rates_response = requests.get(
@@ -116,6 +148,8 @@ def create_order(request):
 
     quote_data = request_serializer.validated_data['quote']
     recipient_data = request_serializer.validated_data['recipient']
+    if settings.PAYOUT_ROUTES_READY and not SupportedPayoutRoute.objects.filter(enabled=True, bank_transfer_enabled=True, currency_code=quote_data['currency'], country_code=recipient_data['country']).exists():
+        return Response({'error': 'The requested payout route is not currently available.'}, status=status.HTTP_400_BAD_REQUEST)
     try:
         signed_quote = signing.loads(
             quote_data['quoteToken'],

@@ -7,6 +7,54 @@
 
 export type Currency = "NGN" | "GHS";
 
+export type PayoutRoute = {
+  country: "NG" | "GH";
+  countryName: string;
+  currency: Currency;
+  currencySymbol: string;
+  methods: Array<"bank_transfer">;
+};
+export type PayoutOptions = {
+  routes: PayoutRoute[];
+  cashAgentAvailable: false;
+  status: string;
+};
+
+/** Always retrieve server-admin approved payout routes. Never infer enablement from the UI. */
+export async function getPayoutOptions(): Promise<PayoutOptions> {
+  if (!isBackendConfigured()) {
+    if (isDemoMode()) return {
+      routes: [
+        { country: "NG", countryName: "Nigeria", currency: "NGN", currencySymbol: "₦", methods: ["bank_transfer"] },
+        { country: "GH", countryName: "Ghana", currency: "GHS", currencySymbol: "GH₵", methods: ["bank_transfer"] },
+      ],
+      cashAgentAvailable: false, status: "development_demo",
+    };
+    throw new Error("Payout services are not configured.");
+  }
+  const value = asRecord(await request("/api/private-bill/options"), "payout options");
+  if (!Array.isArray(value.routes)) throw new Error("The server returned invalid payout routes.");
+  const routes: PayoutRoute[] = value.routes.map((item: unknown): PayoutRoute => {
+    const route = asRecord(item, "payout route");
+    if (
+      (route.country !== "NG" && route.country !== "GH") ||
+      (route.currency !== "NGN" && route.currency !== "GHS") ||
+      (route.country === "NG" ? route.currency !== "NGN" : route.currency !== "GHS") ||
+      typeof route.countryName !== "string" ||
+      typeof route.currencySymbol !== "string" ||
+      !Array.isArray(route.methods) ||
+      !route.methods.includes("bank_transfer")
+    ) throw new Error("The server returned an unsupported payout route.");
+    return {
+      country: route.country, countryName: route.countryName,
+      currency: route.currency, currencySymbol: route.currencySymbol,
+      methods: ["bank_transfer" as const],
+    };
+  });
+  return { routes, cashAgentAvailable: false, status: typeof value.status === "string" ? value.status : "unavailable" };
+}
+
+
 export type Recipient = {
   country: "NG" | "GH";
   bank: string;
