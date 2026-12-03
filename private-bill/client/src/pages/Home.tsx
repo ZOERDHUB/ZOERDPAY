@@ -30,6 +30,8 @@ import {
   isDemoMode,
   calculateQuoteFromRate,
   getLiveRate,
+  getPayoutOptions,
+  type PayoutRoute,
   listLocalOrders,
   type Currency,
   type Order,
@@ -92,8 +94,8 @@ function Alert({ children, tone = "error" }: { children: React.ReactNode; tone?:
   return <div className={`inline-alert ${tone}`}><CircleAlert size={16} /> <span>{children}</span></div>;
 }
 
-function ExchangeStep({ currency, setCurrency, amount, setAmount, loading, error, liveRate, rateUpdatedAt, rateLoading, rateError, demoMode, onContinue }: {
-  currency: Currency; setCurrency: (currency: Currency) => void; amount: string; setAmount: (amount: string) => void; loading: boolean; error: string; liveRate: number | null; rateUpdatedAt: string | null; rateLoading: boolean; rateError: string; demoMode: boolean; onContinue: () => void;
+function ExchangeStep({ currency, setCurrency, amount, setAmount, loading, error, liveRate, rateUpdatedAt, rateLoading, rateError, demoMode, payoutRoutes, onContinue }: {
+  currency: Currency; setCurrency: (currency: Currency) => void; amount: string; setAmount: (amount: string) => void; loading: boolean; error: string; liveRate: number | null; rateUpdatedAt: string | null; rateLoading: boolean; rateError: string; demoMode: boolean; payoutRoutes: PayoutRoute[]; onContinue: () => void;
 }) {
   const amountNumber = Number(amount) || 0;
   const liveQuote = demoMode && liveRate && amountNumber >= 0 ? calculateQuoteFromRate(currency, amountNumber, liveRate) : null;
@@ -107,21 +109,21 @@ function ExchangeStep({ currency, setCurrency, amount, setAmount, loading, error
     <div className="transaction-card">
       <div className="card-topline"><div><span className="card-kicker">START A TRANSFER</span><h2>How much should they receive?</h2></div><div className="secure-chip"><LockKeyhole size={13} /> Encrypted</div></div>
       <div className="field-label-row"><label htmlFor="amount">Recipient receives</label><span>Step 01 / 04</span></div>
-      <div className="amount-field"><span className="currency-symbol">{currency === "NGN" ? "₦" : "GH₵"}</span><input id="amount" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value.replace(/[^0-9.]/g, ""))} aria-describedby="amount-help" /><div className="currency-select-wrap"><select value={currency} onChange={(event) => setCurrency(event.target.value as Currency)} aria-label="Recipient currency"><option value="NGN">NGN</option><option value="GHS">GHC</option></select><ChevronDown size={15} /></div></div>
-      <div id="amount-help" className="field-help">Choose Nigerian Naira or Ghanaian Cedi. A server-validated quote is required before an order can be created.</div>
+      <div className="amount-field"><span className="currency-symbol">{currency === "NGN" ? "₦" : "GH₵"}</span><input id="amount" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value.replace(/[^0-9.]/g, ""))} aria-describedby="amount-help" /><div className="currency-select-wrap"><select value={currency} onChange={(event) => setCurrency(event.target.value as Currency)} aria-label="Recipient currency">{payoutRoutes.map(route => <option value={route.currency} key={`${route.country}-${route.currency}`}>{route.currency} · {route.countryName}</option>)}</select><ChevronDown size={15} /></div></div>
+      <div id="amount-help" className="field-help">Available payout currencies are configured by ZOERDPAY administration. A server-validated quote is required before an order can be created.</div>
       {error && <Alert>{error}</Alert>}
       {rateError && <Alert tone="info">{rateError}</Alert>}
       <div className="quote-preview"><div><span className="muted-label">{demoMode ? "DEMO ESTIMATE" : "SERVER QUOTE"}</span><strong>{demoMode && rateLoading ? "Loading…" : liveQuote ? zec(liveQuote.zecAmount) : "Request quote to continue"}</strong></div><div className="quote-arrow"><ArrowRight size={18} /></div><div><span className="muted-label">THEY RECEIVE</span><strong>{money(currency, amountNumber)}</strong></div></div>
       {demoMode && <div className="live-rate-line">{rateLoading ? "Fetching indicative demo rate…" : liveRate ? `Demo rate: 1 ZEC ≈ ${money(currency, liveRate)}${rateUpdatedAt ? ` · updated ${new Date(rateUpdatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}` : "Demo rate unavailable"}</div>}
-      <button className="primary-button full" disabled={loading || (demoMode && (rateLoading || !liveRate)) || !amount || amountNumber <= 0} onClick={onContinue}>{loading ? <LoaderCircle className="spin" size={17} /> : <>Continue to recipient details <ArrowRight size={17} /></>}</button>
+      <button className="primary-button full" disabled={loading || payoutRoutes.length === 0 || !payoutRoutes.some(route => route.currency === currency) || (demoMode && (rateLoading || !liveRate)) || !amount || amountNumber <= 0} onClick={onContinue}>{loading ? <LoaderCircle className="spin" size={17} /> : <>Continue to recipient details <ArrowRight size={17} /></>}</button>
       {demoMode && <div className="field-help">Development demo only. Simulated orders and status changes are never enabled in production builds.</div>}
       <div className="micro-trust"><LockKeyhole size={13} /> Your transaction details stay private.</div>
     </div>
   </section>;
 }
 
-function RecipientStep({ currency, amount, quote, recipient, setRecipient, error, onBack, onContinue }: {
-  currency: Currency; amount: string; quote: Quote; recipient: Recipient; setRecipient: (recipient: Recipient) => void; error: string; onBack: () => void; onContinue: () => void;
+function RecipientStep({ currency, amount, quote, recipient, setRecipient, payoutRoutes, error, onBack, onContinue }: {
+  currency: Currency; amount: string; quote: Quote; recipient: Recipient; setRecipient: (recipient: Recipient) => void; payoutRoutes: PayoutRoute[]; error: string; onBack: () => void; onContinue: () => void;
 }) {
   const update = (field: keyof Recipient, value: string) => setRecipient({ ...recipient, [field]: value });
   const country = recipient.country;
@@ -129,7 +131,7 @@ function RecipientStep({ currency, amount, quote, recipient, setRecipient, error
     <div className="form-heading"><button className="back-button" onClick={onBack}><ArrowLeft size={16} /> Back</button><div className="eyebrow">STEP 02 / 04</div><h1>Where should we send it?</h1><p>Enter the recipient's bank details. The account holder name should match the bank record.</p></div>
     <div className="form-card">
       <div className="form-card-header"><div><span className="card-kicker">RECIPIENT DETAILS</span><h2>{money(currency, Number(amount))} <span>·</span> {zec(quote.zecAmount)}</h2></div><div className="recipient-icon"><Banknote size={22} /></div></div>
-      <div className="field-grid"><div className="field"><label>Country</label><div className="segmented"><button className={country === "NG" ? "selected" : ""} onClick={() => setRecipient({ ...recipient, country: "NG", bank: "" })}>🇳🇬 Nigeria</button><button className={country === "GH" ? "selected" : ""} onClick={() => setRecipient({ ...recipient, country: "GH", bank: "" })}>🇬🇭 Ghana</button></div></div>
+      <div className="field-grid"><div className="field"><label>Country</label><div className="segmented">{payoutRoutes.filter(route => route.currency === currency).map(route => <button key={route.country} className={country === route.country ? "selected" : ""} onClick={() => setRecipient({ ...recipient, country: route.country, bank: "" })}>{route.country === "NG" ? "🇳🇬" : "🇬🇭"} {route.countryName}</button>)}</div></div>
         <div className="field"><label htmlFor="bank">Bank or payout provider</label><input id="bank" list={`banks-${country}`} value={recipient.bank} placeholder="Choose or enter a bank name" onChange={(event) => update("bank", event.target.value)} /><datalist id={`banks-${country}`}>{banks[country].map((bank) => <option value={bank} key={bank} />)}</datalist></div>
         <div className="field"><label htmlFor="account-number">Account number</label><input id="account-number" value={recipient.accountNumber} onChange={(event) => update("accountNumber", event.target.value.replace(/\D/g, "").slice(0, 12))} /></div>
         <div className="field"><label htmlFor="account-name">Account name</label><input id="account-name" value={recipient.accountName} onChange={(event) => update("accountName", event.target.value)} /></div>
@@ -266,6 +268,8 @@ function HistoryPanel({ onOpen }: { onOpen: (order: Order) => void }) {
 
 export default function Home() {
   const [screen, setScreen] = useState<"exchange" | "recipient" | "review" | "tracking">("exchange");
+  const [payoutRoutes, setPayoutRoutes] = useState<PayoutRoute[]>([]);
+  const [optionsError, setOptionsError] = useState("");
   const [currency, setCurrency] = useState<Currency>("NGN");
   const [amount, setAmount] = useState("0");
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -280,6 +284,26 @@ export default function Home() {
   const [refreshing, setRefreshing] = useState(false);
   const [canceling, setCanceling] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    getPayoutOptions().then(options => {
+      if (!active) return;
+      setPayoutRoutes(options.routes);
+      setOptionsError(options.routes.length ? "" : "No payout routes are currently available.");
+      const selected = options.routes[0];
+      if (selected && !options.routes.some(route => route.currency === currency)) {
+        setCurrency(selected.currency);
+        setRecipient({ country: selected.country, bank: "", accountNumber: "", accountName: "" });
+      }
+    }).catch(caught => {
+      if (active) {
+        setPayoutRoutes([]);
+        setOptionsError(caught instanceof Error ? caught.message : "Payout options are unavailable.");
+      }
+    });
+    return () => { active = false; };
+  }, []);
 
   // Poll live orders so admin payout updates appear without a manual refresh.
   useEffect(() => {
@@ -327,8 +351,8 @@ export default function Home() {
   useEffect(() => { const params = new URLSearchParams(window.location.search); const orderId = params.get("order"); if (orderId) getOrder(orderId).then((found) => { if (found) { setOrder(found); setScreen("tracking"); } else setError("This order could not be found."); }).catch((caught) => setError(caught instanceof Error ? caught.message : "Unable to load this order.")); }, []);
   const progressIndex = useMemo(() => ({ exchange: 0, recipient: 1, review: 2, tracking: 3 })[screen], [screen]);
 
-  const start = () => { setScreen("exchange"); setError(""); setOrder(null); setQuote(null); setAmount("0"); setRecipient({ country: "NG", bank: "", accountNumber: "", accountName: "" }); setShowHistory(false); window.history.replaceState({}, "", window.location.pathname); };
-  const requestQuote = async () => { setError(""); const value = Number(amount); if (!/^\d+(?:\.\d{1,2})?$/.test(amount) || !Number.isFinite(value) || value <= 0) { setError("Enter a valid amount with no more than two decimal places."); return; } if (value > 100000000) { setError("For security, please enter an amount below 100,000,000."); return; } setLoading(true); try { const nextQuote = await getQuote(currency, value); setQuote(nextQuote); setScreen("recipient"); } catch (caught) { setError(caught instanceof Error ? caught.message : "We could not get a quote. Please try again."); } finally { setLoading(false); } };
+  const start = () => { setScreen("exchange"); setError(""); setOrder(null); setQuote(null); setAmount("0"); setRecipient({ country: payoutRoutes.find(route => route.currency === currency)?.country ?? "NG", bank: "", accountNumber: "", accountName: "" }); setShowHistory(false); window.history.replaceState({}, "", window.location.pathname); };
+  const requestQuote = async () => { setError(""); if (!payoutRoutes.some(route => route.currency === currency)) { setError("This payout currency is not currently available."); return; } const value = Number(amount); if (!/^\d+(?:\.\d{1,2})?$/.test(amount) || !Number.isFinite(value) || value <= 0) { setError("Enter a valid amount with no more than two decimal places."); return; } if (value > 100000000) { setError("For security, please enter an amount below 100,000,000."); return; } setLoading(true); try { const nextQuote = await getQuote(currency, value); setQuote(nextQuote); setScreen("recipient"); } catch (caught) { setError(caught instanceof Error ? caught.message : "We could not get a quote. Please try again."); } finally { setLoading(false); } };
   const goReview = () => { setError(""); if (!recipient.bank.trim() || !recipient.accountNumber || !recipient.accountName.trim()) { setError("Complete the bank, account number, and account name fields."); return; } if (recipient.accountNumber.length < 8) { setError("Enter a valid account number or mobile money number."); return; } if ((recipient.country === "NG") !== (currency === "NGN")) { setError("The recipient country must match the selected currency."); return; } setScreen("review"); };
   const confirmOrder = async () => { if (!quote) return; setError(""); setLoading(true); try { const created = await createOrder({ quote, recipient }); setOrder(created); setScreen("tracking"); window.history.replaceState({}, "", `?order=${encodeURIComponent(created.id)}`); } catch (caught) { setError(caught instanceof Error ? caught.message : "We could not create the order."); } finally { setLoading(false); } };
   const refresh = async () => { if (!order) return; setRefreshing(true); setError(""); try { const found = await getOrder(order.id); if (found) setOrder(found); else setError("This order could not be found."); } catch (caught) { setError(caught instanceof Error ? caught.message : "Status refresh failed."); } finally { setRefreshing(false); } };
@@ -338,8 +362,8 @@ export default function Home() {
 
   return <div className="app-shell"><div className="ambient ambient-one"></div><div className="ambient ambient-two"></div><AppHeader onStart={start} onTrack={() => { if (order) setScreen("tracking"); else setShowHistory(true); }} /><main className="app-main">
     {screen !== "tracking" && <div className="stepper" aria-label="Transfer progress"><StepPill number="01" label="Amount" active={progressIndex === 0} done={progressIndex > 0} /><span></span><StepPill number="02" label="Recipient" active={progressIndex === 1} done={progressIndex > 1} /><span></span><StepPill number="03" label="Review" active={progressIndex === 2} done={progressIndex > 2} /><span></span><StepPill number="04" label="Track" active={progressIndex === 3} /></div>}
-    {screen === "exchange" && <ExchangeStep currency={currency} setCurrency={setCurrency} amount={amount} setAmount={setAmount} loading={loading} error={error} liveRate={liveRate} rateUpdatedAt={rateUpdatedAt} rateLoading={rateLoading} rateError={rateError} demoMode={isDemoMode()} onContinue={requestQuote} />}
-    {screen === "recipient" && quote && <RecipientStep currency={currency} amount={amount} quote={quote} recipient={recipient} setRecipient={setRecipient} error={error} onBack={() => { setError(""); setScreen("exchange"); }} onContinue={goReview} />}
+    {screen === "exchange" && <ExchangeStep currency={currency} setCurrency={(next) => { setCurrency(next); setRecipient({ country: payoutRoutes.find(route => route.currency === next)?.country ?? "NG", bank: "", accountNumber: "", accountName: "" }); }} amount={amount} setAmount={setAmount} loading={loading} error={error || optionsError} payoutRoutes={payoutRoutes} liveRate={liveRate} rateUpdatedAt={rateUpdatedAt} rateLoading={rateLoading} rateError={rateError} demoMode={isDemoMode()} onContinue={requestQuote} />}
+    {screen === "recipient" && quote && <RecipientStep currency={currency} amount={amount} quote={quote} recipient={recipient} setRecipient={setRecipient} payoutRoutes={payoutRoutes} error={error} onBack={() => { setError(""); setScreen("exchange"); }} onContinue={goReview} />}
     {screen === "review" && quote && <ReviewStep currency={currency} quote={quote} recipient={recipient} creating={loading} error={error} onBack={() => { setError(""); setScreen("recipient"); }} onConfirm={confirmOrder} />}
     {screen === "tracking" && order && <TrackingStep order={order} onBack={start} onRefresh={refresh} onCancel={cancel} onAdvance={advance} refreshing={refreshing} canceling={canceling} error={error} />}
     {showHistory && screen !== "tracking" && <HistoryPanel onOpen={openOrder} />}
