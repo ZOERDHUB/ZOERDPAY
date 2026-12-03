@@ -42,3 +42,25 @@ class OrderHistory(models.Model):
 
     class Meta:
         ordering = ['at']
+
+
+class SupportedPayoutRoute(models.Model):
+    """Admin-managed payout availability. Initial live quote support: NGN and GHS."""
+    country_code = models.CharField(max_length=2)
+    country_name = models.CharField(max_length=80)
+    currency_code = models.CharField(max_length=3)
+    currency_symbol = models.CharField(max_length=8, default='')
+    enabled = models.BooleanField(default=False)
+    bank_transfer_enabled = models.BooleanField(default=False)
+    cash_agent_enabled = models.BooleanField(default=False)
+    notes = models.CharField(max_length=240, blank=True, default='')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['country_code', 'currency_code'], name='unique_payout_country_currency'),
+        ]
+        ordering = ['country_name', 'currency_code']
+
+    def __str__(self):
+        return f'{self.country_name} ({self.currency_code})'
