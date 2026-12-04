@@ -33,3 +33,47 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .spin { animation: spin 1s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 900px) { .screen-grid { grid-template-columns: 1fr 1fr; gap: 28px; }.tracking-grid { grid-template-columns: 1fr; }.payment-card { order: -1; }.review-layout { grid-template-columns: 1fr; }.side-note { display: none; } }
 @media (max-width: 700px) { .topbar, .app-main, .app-footer { width: min(100% - 32px, 560px); }.topbar { height: 70px; }.topnav { margin-right: 0; }.topnav button:first-child { display: none; }.header-trust { display: none; }.app-main { padding-top: 31px; }.stepper { margin-bottom: 37px; gap: 7px; }.stepper > span { width: 13px; }.step-pill { font-size: 0; }.step-pill span { font-size: 10px; }.screen-grid { grid-template-columns: 1fr; gap: 34px; }.intro-copy { padding-bottom: 0; }.intro-copy h1 { font-size: 48px; }.lede { font-size: 13px; }.proof-row { margin-top: 22px; }.transaction-card, .form-card, .tracking-card, .payment-card { padding: 21px; }.secure-chip { display: none; }.field-grid { grid-template-columns: 1fr; gap: 17px; }.form-heading h1, .tracking-heading h1 { font-size: 40px; }.tracking-title-row { align-items: start; flex-direction: column; gap: 13px; }.tracking-title-row .status-badge { order: -1; }.order-id-row { flex-wrap: wrap; gap: 9px; }.tracking-footer { display: grid; gap: 12px; }.app-footer { font-size: 8px; gap: 8px; }.app-footer span:nth-child(2) { display: none; }.history-panel { margin-top: 35px; padding: 16px; }.history-row { grid-template-columns: 30px 1fr auto; }.history-row > svg { display: none; }.history-row .status-badge { font-size: 8px; }.amount-field input { font-size: 29px; }.form-actions { justify-content: stretch; }.form-actions button { flex: 1; } }
+
+
+/* Customer-facing, admin-driven payout availability. */
+.payout-availability {
+  margin: 20px 0 8px;
+  border: 1px solid rgba(151, 206, 174, .18);
+  border-radius: 13px;
+  background: rgba(8, 24, 21, .44);
+  padding: 17px;
+}
+.payout-availability-heading {
+  display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
+  justify-content: space-between;
+  color: #b6d5bf; font-family: 'DM Mono', monospace;
+  font-size: 10px; letter-spacing: .08em; font-weight: 700;
+}
+.payout-live-chip { color: #95cbab; letter-spacing: 0; text-transform: none; }
+.payout-live-chip span { display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: #d3ec7a; }
+.payout-route-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 14px; }
+.payout-route-card {
+  min-width: 0; padding: 14px; text-align: left; display: grid; gap: 6px;
+  color: #afc8b8; border-radius: 10px; background: #0b211b;
+  border: 1px solid rgba(159, 208, 186, .19);
+}
+.payout-route-card.active { border-color: #d3ec7a; background: rgba(174, 207, 117, .12); }
+.payout-route-card:focus-visible { outline: 2px solid #d3ec7a; outline-offset: 3px; }
+.payout-route-card .payout-route-country { font-size: 12px; font-weight: 700; }
+.payout-route-card strong { color: #e9f3d4; font-size: 17px; }
+.payout-route-card > span:last-child { color: #91b99f; font-size: 10px; }
+.payout-methods { margin-top: 14px; padding-top: 14px; display: grid; gap: 10px; border-top: 1px solid rgba(175, 223, 202, .12); }
+.payout-methods > div { display: flex; align-items: center; gap: 11px; }
+.payout-methods > div > svg { color: #b4d979; flex: 0 0 auto; }
+.payout-methods > div > span:nth-child(2) { display: grid; gap: 3px; min-width: 0; }
+.payout-methods strong { font-size: 12px; color: #e0eedc; font-weight: 700; }
+.payout-methods small { font-size: 10px; color: #90aa9c; line-height: 1.45; }
+.payout-method-state { color: #bce4a9; font-size: 10px; white-space: nowrap; margin-left: auto; }
+.payout-method-disabled { opacity: .66; }
+.payout-method-disabled .payout-method-state { color: #d3ba9c; }
+.payout-unavailable { font-size: 12px; color: #e7c3a8; }
+@media (max-width: 520px) {
+  .payout-availability { padding: 12px; }
+  .payout-route-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .payout-method-state { font-size: 9px; }
+}
