@@ -63,3 +63,5 @@ class PaymentRouteTests(TestCase):
 class ProductionHostConfigurationTests(TestCase):
     def test_verified_api_custom_domain_allowed(self):
         self.assertIn('api.zoerdpay.com', settings.ALLOWED_HOSTS)
+        self.assertIn('zoerdpay-backend-nu.vercel.app', settings.ALLOWED_HOSTS)
+        self.assertNotIn('.vercel.app', settings.ALLOWED_HOSTS)

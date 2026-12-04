@@ -46,6 +46,24 @@ else:
 if 'api.zoerdpay.com' not in ALLOWED_HOSTS:
     ALLOWED_HOSTS.append('api.zoerdpay.com')
 
+# Verified alternate Vercel production hostname for this API.
+# Explicitly allow this project's fixed alias, without permitting arbitrary
+# *.vercel.app hosts or weakening Django's host validation.
+if 'zoerdpay-backend-nu.vercel.app' not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append('zoerdpay-backend-nu.vercel.app')
+
+# Vercel's own deployment-specific URL is used by the project preview.
+# Trust only the Vercel-provided URL for this exact zoerdpay-backend project.
+vercel_hostname = os.environ.get('VERCEL_URL', '').strip().lower()
+if (
+    vercel_hostname.startswith('zoerdpay-backend-')
+    and vercel_hostname.endswith('-zoerdhubs-projects.vercel.app')
+    and '/' not in vercel_hostname
+    and ':' not in vercel_hostname
+    and vercel_hostname not in ALLOWED_HOSTS
+):
+    ALLOWED_HOSTS.append(vercel_hostname)
+
 def parse_origin_list(variable):
     return [origin.strip().rstrip('/') for origin in os.environ.get(variable, '').split(',') if origin.strip()]
 
