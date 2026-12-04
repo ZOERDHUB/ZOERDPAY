@@ -103,14 +103,31 @@ function ExchangeStep({ currency, setCurrency, amount, setAmount, loading, error
     <div className="intro-copy">
       <div className="eyebrow"><span className="pulse-dot"></span> ZEC → local currency</div>
       <h1>Move value,<br /><em>without borders.</em></h1>
-      <p className="lede">A simple way to request a ZEC-to-fiat transfer in NGN or GHS</p>
+      <p className="lede">Send ZEC and request a local-currency payout in an available destination. Available countries and methods are managed by ZOERDPAY.</p>
       <div className="proof-row"><div><ShieldCheck size={18} /><span>Secure by design</span></div><div><Zap size={18} /><span>Fast settlement</span></div></div>
     </div>
     <div className="transaction-card">
       <div className="card-topline"><div><span className="card-kicker">START A TRANSFER</span><h2>How much should they receive?</h2></div><div className="secure-chip"><LockKeyhole size={13} /> Encrypted</div></div>
       <div className="field-label-row"><label htmlFor="amount">Recipient receives</label><span>Step 01 / 04</span></div>
       <div className="amount-field"><span className="currency-symbol">{currency === "NGN" ? "₦" : "GH₵"}</span><input id="amount" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value.replace(/[^0-9.]/g, ""))} aria-describedby="amount-help" /><div className="currency-select-wrap"><select value={currency} onChange={(event) => setCurrency(event.target.value as Currency)} aria-label="Recipient currency">{payoutRoutes.map(route => <option value={route.currency} key={`${route.country}-${route.currency}`}>{route.currency} · {route.countryName}</option>)}</select><ChevronDown size={15} /></div></div>
-      <div id="amount-help" className="field-help">Available payout currencies are configured by ZOERDPAY administration. A server-validated quote is required before an order can be created.</div>
+      <div id="amount-help" className="field-help">Currencies shown here come from the payment service. A server-validated quote is required before creating an order.</div>
+       <div className="payout-availability">
+         <div className="payout-availability-heading"><span>AVAILABLE DESTINATIONS</span><span className="payout-live-chip"><span></span> Configured by ZOERDPAY</span></div>
+         {payoutRoutes.length ? <div className="payout-route-cards">
+           {payoutRoutes.map(route => <button type="button" key={route.country + route.currency}
+             className={`payout-route-card ${currency === route.currency ? "active" : ""}`}
+             aria-pressed={currency === route.currency}
+             onClick={() => setCurrency(route.currency)}>
+             <span className="payout-route-country">{route.country === "NG" ? "🇳🇬" : "🇬🇭"} {route.countryName}</span>
+             <strong>{route.currency}</strong>
+             <span>Bank transfer</span>
+           </button>)}
+         </div> : <p className="payout-unavailable">There are no confirmed payout destinations available right now.</p>}
+         <div className="payout-methods">
+           <div><Banknote size={17} /><span><strong>Bank transfer</strong><small>Manual payout processing</small></span><span className="payout-method-state">Available</span></div>
+           <div className="payout-method-disabled"><WalletCards size={17} /><span><strong>Cash pickup through an agent</strong><small>Agent assignment and cash collection are not enabled yet</small></span><span className="payout-method-state">Not live</span></div>
+         </div>
+       </div>
       {error && <Alert>{error}</Alert>}
       {rateError && <Alert tone="info">{rateError}</Alert>}
       <div className="quote-preview"><div><span className="muted-label">{demoMode ? "DEMO ESTIMATE" : "SERVER QUOTE"}</span><strong>{demoMode && rateLoading ? "Loading…" : liveQuote ? zec(liveQuote.zecAmount) : "Request quote to continue"}</strong></div><div className="quote-arrow"><ArrowRight size={18} /></div><div><span className="muted-label">THEY RECEIVE</span><strong>{money(currency, amountNumber)}</strong></div></div>
